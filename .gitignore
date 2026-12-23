@@ -2,6 +2,11 @@ venv/
 .venv/
 __pycache__/
 .env
+.env.*
+!.env.example
 *.pyc
 *.sqlite3
 *.db
+.pytest_cache/
+.coverage
+htmlcov/

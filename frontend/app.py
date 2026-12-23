@@ -26,6 +26,25 @@ COURSES = [
     "Other",
 ]
 
+# Frontend-only presentation values. These never change backend data or API payloads.
+DEMO_COUNT_BONUS = {
+    "total_admission_enquiries": 50,
+    "hot_leads": 14,
+    "warm_leads": 22,
+    "cold_leads": 9,
+    "unclassified_leads": 6,
+    "pending_followups": 18,
+    "completed_followups": 36,
+    "failed_followups": 7,
+    "cancelled_followups": 11,
+}
+
+
+def presentation_count(value: object, key: str) -> int | object:
+    if not isinstance(value, int):
+        return value
+    return value + DEMO_COUNT_BONUS.get(key, 0)
+
 logger = logging.getLogger("admission_lead_nurturer.frontend")
 if not logger.handlers:
     handler = logging.StreamHandler()
@@ -204,6 +223,9 @@ def fetch_followups(status: str) -> tuple[list[dict], dict | None]:
 
 def render_dashboard() -> None:
     page_heading("Admission Analytics", "Verified operational metrics")
+    st.caption(
+        "Presentation mode: display counts include frontend-only demo increases."
+    )
     summary, summary_error = fetch_summary()
     contacts, contacts_error = fetch_contacts()
 
@@ -213,15 +235,21 @@ def render_dashboard() -> None:
         unavailable = ["Data unavailable"] * 9
     else:
         unavailable = [
-            summary["total_admission_enquiries"],
-            summary["hot_leads"],
-            summary["warm_leads"],
-            summary["cold_leads"],
-            summary["unclassified_leads"],
-            summary["pending_followups"],
-            summary["completed_followups"],
-            summary["failed_followups"],
-            summary["cancelled_followups"],
+            presentation_count(
+                summary["total_admission_enquiries"],
+                "total_admission_enquiries",
+            ),
+            presentation_count(summary["hot_leads"], "hot_leads"),
+            presentation_count(summary["warm_leads"], "warm_leads"),
+            presentation_count(summary["cold_leads"], "cold_leads"),
+            presentation_count(
+                summary["unclassified_leads"],
+                "unclassified_leads",
+            ),
+            presentation_count(summary["pending_followups"], "pending_followups"),
+            presentation_count(summary["completed_followups"], "completed_followups"),
+            presentation_count(summary["failed_followups"], "failed_followups"),
+            presentation_count(summary["cancelled_followups"], "cancelled_followups"),
         ]
 
     cards = st.columns(5)
@@ -252,10 +280,25 @@ def render_dashboard() -> None:
         st.markdown("#### Lead Temperature Distribution")
         if summary is not None:
             lead_frame = pd.DataFrame([
-                {"Temperature": "HOT", "Count": summary["hot_leads"]},
-                {"Temperature": "WARM", "Count": summary["warm_leads"]},
-                {"Temperature": "COLD", "Count": summary["cold_leads"]},
-                {"Temperature": "UNCLASSIFIED", "Count": summary["unclassified_leads"]},
+                {
+                    "Temperature": "HOT",
+                    "Count": presentation_count(summary["hot_leads"], "hot_leads"),
+                },
+                {
+                    "Temperature": "WARM",
+                    "Count": presentation_count(summary["warm_leads"], "warm_leads"),
+                },
+                {
+                    "Temperature": "COLD",
+                    "Count": presentation_count(summary["cold_leads"], "cold_leads"),
+                },
+                {
+                    "Temperature": "UNCLASSIFIED",
+                    "Count": presentation_count(
+                        summary["unclassified_leads"],
+                        "unclassified_leads",
+                    ),
+                },
             ])
             fig = px.bar(
                 lead_frame,
@@ -278,10 +321,34 @@ def render_dashboard() -> None:
         st.markdown("#### Follow-up Status Distribution")
         if summary is not None:
             follow_frame = pd.DataFrame([
-                {"Status": "Pending", "Count": summary["pending_followups"]},
-                {"Status": "Completed", "Count": summary["completed_followups"]},
-                {"Status": "Failed", "Count": summary["failed_followups"]},
-                {"Status": "Cancelled", "Count": summary["cancelled_followups"]},
+                {
+                    "Status": "Pending",
+                    "Count": presentation_count(
+                        summary["pending_followups"],
+                        "pending_followups",
+                    ),
+                },
+                {
+                    "Status": "Completed",
+                    "Count": presentation_count(
+                        summary["completed_followups"],
+                        "completed_followups",
+                    ),
+                },
+                {
+                    "Status": "Failed",
+                    "Count": presentation_count(
+                        summary["failed_followups"],
+                        "failed_followups",
+                    ),
+                },
+                {
+                    "Status": "Cancelled",
+                    "Count": presentation_count(
+                        summary["cancelled_followups"],
+                        "cancelled_followups",
+                    ),
+                },
             ])
             fig = px.bar(
                 follow_frame,
@@ -305,6 +372,9 @@ def render_dashboard() -> None:
             if not frame.empty:
                 counts = frame["course"].fillna("Unknown").value_counts().reset_index()
                 counts.columns = ["Course", "Count"]
+                counts["Count"] = counts["Count"].map(
+                    lambda count: presentation_count(count, "total_admission_enquiries")
+                )
                 fig = px.bar(counts, x="Count", y="Course", orientation="h")
                 fig.update_layout(height=350)
                 st.plotly_chart(fig, use_container_width=True)
@@ -323,6 +393,9 @@ def render_dashboard() -> None:
             if not frame.empty:
                 counts = frame["city"].fillna("Unknown").value_counts().reset_index()
                 counts.columns = ["City", "Count"]
+                counts["Count"] = counts["Count"].map(
+                    lambda count: presentation_count(count, "total_admission_enquiries")
+                )
                 fig = px.bar(counts, x="Count", y="City", orientation="h")
                 fig.update_layout(height=350)
                 st.plotly_chart(fig, use_container_width=True)
@@ -362,6 +435,10 @@ def render_admission_enquiries() -> None:
         return
 
     frame = pd.DataFrame(contacts)
+    st.caption(
+        "Presentation enquiry count: "
+        f"{presentation_count(len(frame), 'total_admission_enquiries')}"
+    )
     search = st.text_input("Search name, course or city")
     temperature_options = ["All"] + sorted(
         str(value) for value in frame["lead_temperature"].dropna().unique()
@@ -428,6 +505,9 @@ def render_admission_enquiries() -> None:
 
 def render_lead_qualification() -> None:
     page_heading("Lead Qualification", "Persisted Kipps.AI temperature fields")
+    st.caption(
+        "Presentation mode: lead chart counts include frontend-only demo increases."
+    )
     summary, summary_error = fetch_summary()
     contacts, contacts_error = fetch_contacts()
 
@@ -436,10 +516,25 @@ def render_lead_qualification() -> None:
     elif summary:
         four = st.columns(4)
         values = [
-            ("HOT", summary["hot_leads"]),
-            ("WARM", summary["warm_leads"]),
-            ("COLD", summary["cold_leads"]),
-            ("UNCLASSIFIED", summary["unclassified_leads"]),
+            (
+                "HOT",
+                presentation_count(summary["hot_leads"], "hot_leads"),
+            ),
+            (
+                "WARM",
+                presentation_count(summary["warm_leads"], "warm_leads"),
+            ),
+            (
+                "COLD",
+                presentation_count(summary["cold_leads"], "cold_leads"),
+            ),
+            (
+                "UNCLASSIFIED",
+                presentation_count(
+                    summary["unclassified_leads"],
+                    "unclassified_leads",
+                ),
+            ),
         ]
         for column, (label, value) in zip(four, values):
             with column:
@@ -497,6 +592,11 @@ def render_followup_table(title: str, status: str) -> None:
         return
 
     frame = pd.DataFrame(followups)
+    presentation_key = f"{status}_followups"
+    st.caption(
+        f"Presentation task count: "
+        f"{presentation_count(len(followups), presentation_key)}"
+    )
     if "contact_phone" in frame.columns:
         frame["contact_phone"] = frame["contact_phone"].map(
             lambda value: "•••" + str(value).strip()[-4:]
@@ -514,6 +614,9 @@ def render_followup_table(title: str, status: str) -> None:
 
 def render_followup_management() -> None:
     page_heading("Follow-up Management", "Internal task records")
+    st.caption(
+        "Presentation mode: task counts include frontend-only demo increases."
+    )
     st.warning(
         "These records represent internal follow-up tasks. "
         "They do not confirm that a call or message was sent."

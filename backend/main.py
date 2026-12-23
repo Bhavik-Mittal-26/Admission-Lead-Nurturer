@@ -12,7 +12,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from backend.contact_manager import create_contact, update_admission_contact
+from backend.contact_manager import (
+    build_website_admission_tags,
+    create_contact,
+    update_admission_contact,
+)
 from backend.contact_manager import get_contact_lead_status
 from backend.config import FOLLOWUPS_DB_PATH
 from backend.followups import FollowUpService
@@ -103,6 +107,21 @@ class AdmissionContactUpdate(BaseModel):
         "lead_status",
         "lead_temperature",
     )
+    @classmethod
+    def require_non_whitespace(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Field must not be blank")
+        return value
+
+
+class LeadTaggingRetryRequest(BaseModel):
+    phone: str = Field(min_length=1, max_length=50)
+    course: str = Field(min_length=1, max_length=255)
+    city: str = Field(min_length=1, max_length=255)
+    intake: str = Field(min_length=1, max_length=255)
+
+    @field_validator("phone", "course", "city", "intake")
     @classmethod
     def require_non_whitespace(cls, value: str) -> str:
         value = value.strip()
@@ -316,7 +335,33 @@ async def create_student_lead(enquiry: StudentEnquiry):
     status_code = result["http_status_code"]
 
     if status == "created":
-        return {"status": status, "http_status_code": status_code}
+        effective_tags = build_website_admission_tags(enquiry.course)
+        tagging_result = await update_admission_contact(
+            phone=enquiry.phone,
+            course=enquiry.course,
+            city=enquiry.city,
+            intake=enquiry.intake,
+            admission_tags=effective_tags,
+        )
+        if tagging_result["status"] == "updated":
+            return {
+                "status": "created",
+                "http_status_code": status_code,
+                "tagging_status": "verified",
+                "verified_tags": list(effective_tags),
+                "campaign_triggered": False,
+            }
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "status": "tagging_failed",
+                "reason": tagging_result["status"],
+                "http_status_code": tagging_result.get("http_status_code"),
+                "missing_tags": tagging_result.get("missing_tags"),
+                "contact_created": True,
+                "campaign_triggered": False,
+            },
+        )
     if status == "already_exists":
         return JSONResponse(
             status_code=200,
@@ -345,6 +390,38 @@ async def create_student_lead(enquiry: StudentEnquiry):
         status_code=502,
         detail={"status": status, "http_status_code": status_code},
     )
+
+
+@app.post("/leads/retry-tagging/")
+async def retry_lead_tagging(request: LeadTaggingRetryRequest):
+    effective_tags = build_website_admission_tags(request.course)
+    result = await update_admission_contact(
+        phone=request.phone,
+        course=request.course,
+        city=request.city,
+        intake=request.intake,
+        admission_tags=effective_tags,
+    )
+    status = result["status"]
+
+    if status == "updated":
+        return {
+            "status": "tagging_verified",
+            "verified_tags": list(effective_tags),
+            "tags_added": result.get("tags_added", []),
+            "campaign_triggered": False,
+        }
+    if status == "contact_not_found":
+        raise HTTPException(status_code=404, detail=result)
+    if status == "contact_not_unique":
+        raise HTTPException(status_code=409, detail=result)
+    if status == "invalid_phone":
+        raise HTTPException(status_code=422, detail=result)
+    if status == "configuration_error":
+        raise HTTPException(status_code=503, detail={"status": status})
+    if status == "timeout":
+        raise HTTPException(status_code=504, detail={"status": status})
+    raise HTTPException(status_code=502, detail=result)
 
 
 @app.patch("/leads/admission-data/")

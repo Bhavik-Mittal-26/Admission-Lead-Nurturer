@@ -22,6 +22,15 @@ ADMISSION_CUSTOM_FIELDS = (
 ADMISSION_TAGS = ("Website Enquiry", "B.Tech", "New Admission Lead")
 
 
+def build_website_admission_tags(course: str) -> tuple[str, ...]:
+    normalized_course = re.sub(r"[\s._-]", "", course.casefold())
+    tags = ["Website Enquiry"]
+    if "btech" in normalized_course:
+        tags.append("B.Tech")
+    tags.append("New Admission Lead")
+    return tuple(tags)
+
+
 def build_contact_payload(
     *,
     first_name: str,
@@ -255,6 +264,7 @@ async def update_admission_contact(
     lead_temperature: str | None = None,
     ensure_entities: bool = True,
     preserve_tags: bool = False,
+    admission_tags: tuple[str, ...] | None = None,
     request_id: str | None = None,
 ) -> dict[str, object]:
     if not KIPPS_API_KEY or not KIPPS_BASE_URL:
@@ -271,6 +281,11 @@ async def update_admission_contact(
         ) as client:
             fields_created: set[str] = set()
             tags_created: set[str] = set()
+            effective_tags = (
+                ADMISSION_TAGS
+                if admission_tags is None
+                else admission_tags
+            )
             if ensure_entities:
                 fields_created, failure = await _ensure_entities(
                     client,
@@ -285,7 +300,7 @@ async def update_admission_contact(
                 tags_created, failure = await _ensure_entities(
                     client,
                     TAGS_PATH,
-                    ADMISSION_TAGS,
+                    effective_tags,
                 )
                 if failure:
                     return {
@@ -387,16 +402,20 @@ async def update_admission_contact(
                 if not isinstance(existing_tags, list):
                     return {"status": "invalid_api_response", "http_status_code": 200}
                 tag_names: list[str] = []
+                existing_tag_names_by_casefold: set[str] = set()
                 for tag in existing_tags:
                     tag_name = tag.get("name") if isinstance(tag, dict) else tag
                     if not isinstance(tag_name, str):
                         return {"status": "invalid_api_response", "http_status_code": 200}
-                    if tag_name not in tag_names:
+                    normalized_tag_name = tag_name.casefold()
+                    if normalized_tag_name not in existing_tag_names_by_casefold:
                         tag_names.append(tag_name)
-                tags_before_update = set(tag_names)
-                for tag_name in ADMISSION_TAGS:
-                    if tag_name not in tag_names:
+                        existing_tag_names_by_casefold.add(normalized_tag_name)
+                tags_before_update = existing_tag_names_by_casefold.copy()
+                for tag_name in effective_tags:
+                    if tag_name.casefold() not in existing_tag_names_by_casefold:
                         tag_names.append(tag_name)
+                        existing_tag_names_by_casefold.add(tag_name.casefold())
                 update_payload["tags"] = tag_names
 
             logger.info(
@@ -448,6 +467,30 @@ async def update_admission_contact(
                     "http_status_code": 409,
                 }
 
+            if not preserve_tags or admission_tags is not None:
+                updated_tags = updated_contact.get("tags") or []
+                if not isinstance(updated_tags, list):
+                    return {
+                        "status": "tag_verification_failed",
+                        "http_status_code": update_response.status_code,
+                    }
+                updated_tag_names: set[str] = set()
+                for tag in updated_tags:
+                    tag_name = tag.get("name") if isinstance(tag, dict) else tag
+                    if isinstance(tag_name, str):
+                        updated_tag_names.add(tag_name.casefold())
+                missing_tags = [
+                    tag_name
+                    for tag_name in effective_tags
+                    if tag_name.casefold() not in updated_tag_names
+                ]
+                if missing_tags:
+                    return {
+                        "status": "tag_verification_failed",
+                        "http_status_code": update_response.status_code,
+                        "missing_tags": missing_tags,
+                    }
+
             updated_fields = updated_contact.get("custom_fields")
             if not isinstance(updated_fields, dict) or any(
                 updated_fields.get(name) != value
@@ -489,7 +532,11 @@ async def update_admission_contact(
                 "http_status_code": update_response.status_code,
                 "custom_fields_created": sorted(fields_created),
                 "tags_created": sorted(tags_created),
-                "tags_added": [tag for tag in ADMISSION_TAGS if tag not in tags_before_update],
+                "tags_added": [] if preserve_tags else [
+                    tag
+                    for tag in effective_tags
+                    if tag.casefold() not in tags_before_update
+                ],
             }
     except httpx.TimeoutException:
         logger.warning("Kipps request timed out; request_id=%s", request_id)

@@ -83,12 +83,15 @@ class MockKippsAPI:
 
         if request.method == "GET" and request.url.path == _CONTACTS_PATH:
             search = request.url.params.get("search", "")
-            matches = [
-                contact
-                for contact in self.contacts.values()
-                if contact_manager.normalize_phone_number(contact["phone_number"])
-                == search
-            ]
+            if search:
+                matches = [
+                    contact
+                    for contact in self.contacts.values()
+                    if contact_manager.normalize_phone_number(contact["phone_number"])
+                    == search
+                ]
+            else:
+                matches = list(self.contacts.values())
             return httpx.Response(
                 200,
                 json={"count": len(matches), "results": matches},
@@ -284,6 +287,41 @@ class ContactIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code, 422)
         self.assertEqual(self.api.requests, [])
         self.assertEqual(self.api.patch_targets, [])
+
+    async def test_admission_contact_analytics_extracts_masked_real_fields(self) -> None:
+        self.api.contacts["aarav-contact"]["tags"] = [
+            {"name": "Website Enquiry"},
+            {"name": "Aarav Existing Tag"},
+        ]
+        self.api.contacts["aarav-contact"]["custom_fields"]["Lead Temperature"] = "HOT"
+        self.api.contacts["aarav-contact"]["custom_fields"]["Lead Status"] = "Qualified"
+
+        with (
+            patch.object(contact_manager, "KIPPS_BASE_URL", "https://kipps.test"),
+            patch.object(contact_manager, "KIPPS_API_KEY", "mock-key"),
+            patch.object(
+                contact_manager,
+                "kipps_headers",
+                return_value={"Authorization": "Api-Key mock-key"},
+            ),
+            self._mock_client(),
+        ):
+            result = await contact_manager.get_admission_contacts(limit=100)
+
+        self.assertEqual(result["status"], "ok")
+        aarav = next(
+            contact
+            for contact in result["contacts"]
+            if contact["student_name"] == "Aarav Sharma"
+        )
+        self.assertEqual(aarav["phone"], "•••0001")
+        self.assertEqual(aarav["course"], "B.Tech Computer Science")
+        self.assertEqual(aarav["city"], "Jaipur")
+        self.assertEqual(aarav["intake"], "2027")
+        self.assertEqual(aarav["lead_temperature"], "HOT")
+        self.assertEqual(aarav["lead_status"], "Qualified")
+        self.assertIn("Aarav Existing Tag", aarav["tags"])
+        self.assertIn("Website Enquiry", aarav["tags"])
 
     async def test_worker_crm_status_lookup_uses_exact_read_only_contact(self) -> None:
         with (

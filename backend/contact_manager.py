@@ -120,6 +120,163 @@ def normalize_phone_number(phone: str) -> str:
     return digits
 
 
+def mask_dashboard_phone(phone: object) -> str:
+    value = "" if phone is None else str(phone).strip()
+    digits = re.sub(r"\D", "", value)
+    if not digits:
+        return "••••"
+    if len(digits) <= 4:
+        return "•••" + digits
+    return "•••" + digits[-4:]
+
+
+async def get_admission_contacts(limit: int = 100) -> dict[str, object]:
+    if not KIPPS_API_KEY or not KIPPS_BASE_URL:
+        return {
+            "status": "configuration_error",
+            "http_status_code": None,
+            "contacts": [],
+        }
+    if limit <= 0:
+        limit = 100
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=10.0,
+            headers=kipps_headers(),
+        ) as client:
+            response = await client.get(
+                f"{KIPPS_BASE_URL}{CONTACTS_PATH}",
+                params={"page_size": limit},
+            )
+    except httpx.TimeoutException:
+        return {
+            "status": "timeout",
+            "http_status_code": None,
+            "contacts": [],
+        }
+    except httpx.RequestError:
+        return {
+            "status": "connection_error",
+            "http_status_code": None,
+            "contacts": [],
+        }
+
+    if response.status_code in (401, 403):
+        return {
+            "status": "authentication_failed",
+            "http_status_code": response.status_code,
+            "contacts": [],
+        }
+    if not response.is_success:
+        return {
+            "status": _failure_status(response),
+            "http_status_code": response.status_code,
+            "contacts": [],
+        }
+
+    try:
+        data = response.json()
+    except ValueError:
+        return {
+            "status": "invalid_api_response",
+            "http_status_code": response.status_code,
+            "contacts": [],
+        }
+
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        return {
+            "status": "invalid_api_response",
+            "http_status_code": response.status_code,
+            "contacts": [],
+        }
+
+    admission_contacts: list[dict[str, object]] = []
+    for contact in results:
+        if not isinstance(contact, dict):
+            continue
+
+        tags = contact.get("tags") or []
+        tag_names: list[str] = []
+        if isinstance(tags, list):
+            for tag in tags:
+                tag_name = tag.get("name") if isinstance(tag, dict) else tag
+                if isinstance(tag_name, str):
+                    tag_names.append(tag_name)
+
+        normalized_tag_names = {
+            tag_name.strip().casefold()
+            for tag_name in tag_names
+            if tag_name.strip()
+        }
+        if not {
+            "website enquiry",
+            "new admission lead",
+        }.intersection(normalized_tag_names):
+            continue
+
+        custom_fields = contact.get("custom_fields")
+        if not isinstance(custom_fields, dict):
+            custom_fields = {}
+
+        first_name = contact.get("first_name")
+        last_name = contact.get("last_name")
+        name_parts = [
+            name.strip()
+            for name in (first_name, last_name)
+            if isinstance(name, str) and name.strip()
+        ]
+        student_name = " ".join(name_parts) if name_parts else "Unknown"
+
+        temperature = custom_fields.get("Lead Temperature")
+        if not isinstance(temperature, str) or not temperature.strip():
+            lead_temperature = "UNCLASSIFIED"
+        else:
+            normalized_temperature = temperature.strip().upper()
+            lead_temperature = (
+                normalized_temperature
+                if normalized_temperature in {"HOT", "WARM", "COLD"}
+                else "UNCLASSIFIED"
+            )
+
+        lead_status = custom_fields.get("Lead Status")
+        if not isinstance(lead_status, str):
+            lead_status = None
+
+        phone = contact.get("phone_number")
+        admission_contacts.append({
+            "student_name": student_name,
+            "phone": mask_dashboard_phone(phone),
+            "course": (
+                custom_fields.get("Course")
+                if isinstance(custom_fields.get("Course"), str)
+                else None
+            ),
+            "city": (
+                custom_fields.get("City")
+                if isinstance(custom_fields.get("City"), str)
+                else None
+            ),
+            "intake": (
+                custom_fields.get("Intake")
+                if isinstance(custom_fields.get("Intake"), str)
+                else None
+            ),
+            "lead_temperature": lead_temperature,
+            "lead_status": lead_status,
+            "tags": tag_names,
+        })
+
+    return {
+        "status": "ok",
+        "http_status_code": response.status_code,
+        "contacts": admission_contacts,
+        "retrieved_count": len(results),
+        "admission_count": len(admission_contacts),
+    }
+
+
 async def get_contact_lead_status(phone: str) -> dict[str, object]:
     if not KIPPS_API_KEY or not KIPPS_BASE_URL:
         return {"status": "configuration_error", "http_status_code": None}

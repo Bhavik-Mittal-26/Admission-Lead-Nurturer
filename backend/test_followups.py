@@ -194,6 +194,46 @@ class FollowUpServiceTests(unittest.TestCase):
         self.assertEqual(blocked["status"], "opted_out")
         self.assertEqual(self.service.list_pending(other_phone), other_pending)
 
+    def test_completed_cancelled_and_status_counts_are_read_only(self) -> None:
+        scheduled = self.service.generate_for_lead(
+            phone=self.phone,
+            lead_temperature="HOT",
+            lead_status="Qualified",
+            now=self.now - timedelta(seconds=1),
+        )
+        followup_id = scheduled["followups"][0]["id"]
+        worker_id = "analytics-worker"
+
+        claimed = self.service.claim_due(
+            worker_id=worker_id,
+            now=self.now,
+        )
+        self.assertEqual(len(claimed), 1)
+        self.service.mark_completed(
+            followup_id,
+            worker_id=worker_id,
+            now=self.now,
+        )
+
+        cold = self.service.generate_for_lead(
+            phone="+15555550200",
+            lead_temperature="COLD",
+            lead_status="Low Intent",
+            now=self.now,
+        )
+        self.service.cancel_pending("+15555550200", now=self.now)
+        completed = self.service.list_completed()
+        cancelled = self.service.list_cancelled()
+        counts = self.service.get_status_counts()
+
+        self.assertEqual(len(completed), 1)
+        self.assertEqual(completed[0]["status"], "completed")
+        self.assertEqual(len(cancelled), 1)
+        self.assertEqual(cancelled[0]["id"], cold["followups"][0]["id"])
+        self.assertEqual(counts["completed"], 1)
+        self.assertEqual(counts["cancelled"], 1)
+        self.assertEqual(counts["pending"], 0)
+
     def test_status_temperature_mismatch_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
             self.service.generate_for_lead(
@@ -615,6 +655,11 @@ class FollowUpEndpointTests(unittest.TestCase):
                 paths = main.app.openapi()["paths"]
                 self.assertIn("/follow-ups/generate/", paths)
                 self.assertIn("/follow-ups/pending/", paths)
+                self.assertIn("/follow-ups/completed/", paths)
+                self.assertIn("/follow-ups/cancelled/", paths)
+                self.assertIn("/follow-ups/failed/", paths)
+                self.assertIn("/analytics/contacts", paths)
+                self.assertIn("/analytics/summary", paths)
                 self.assertIn("/follow-ups/{followup_id}/complete/", paths)
                 self.assertIn("/follow-ups/cancel/", paths)
                 self.assertIn("/follow-ups/opt-out/", paths)

@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from backend.contact_manager import (
     build_website_admission_tags,
     create_contact,
+    get_admission_contacts,
     update_admission_contact,
 )
 from backend.contact_manager import get_contact_lead_status
@@ -530,6 +531,93 @@ async def qualify_student_lead(responses: LeadQualificationInput):
     )
 
 
+def _kipps_analytics_error(result: dict[str, object]) -> HTTPException:
+    status = str(result["status"])
+    status_code = {
+        "configuration_error": 503,
+        "timeout": 504,
+        "connection_error": 502,
+        "authentication_failed": 502,
+        "upstream_validation_error": 502,
+        "invalid_api_response": 502,
+    }.get(status, 502)
+    return HTTPException(
+        status_code=status_code,
+        detail={
+            "status": "kipps_contact_analytics_unavailable",
+            "reason": status,
+        },
+    )
+
+
+@app.get(
+    "/analytics/contacts",
+    summary="List dashboard-safe admission contacts",
+)
+async def analytics_contacts():
+    result = await get_admission_contacts(limit=100)
+    if result["status"] != "ok":
+        raise _kipps_analytics_error(result)
+    return {
+        "contacts": result["contacts"],
+        "retrieved_count": result["retrieved_count"],
+        "admission_count": result["admission_count"],
+        "data_coverage": (
+            "Contact analytics currently cover the first 100 retrieved "
+            "Kipps.AI contacts because pagination is not yet verified."
+        ),
+    }
+
+
+@app.get(
+    "/analytics/summary",
+    summary="Get read-only dashboard summary",
+)
+async def analytics_summary():
+    contact_result = await get_admission_contacts(limit=100)
+    if contact_result["status"] != "ok":
+        raise _kipps_analytics_error(contact_result)
+
+    try:
+        followup_counts = follow_up_service.get_status_counts()
+    except (sqlite3.Error, OSError) as exc:
+        logger.error(
+            "Follow-up analytics database read failed; error_type=%s",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail={"status": "follow_up_database_unavailable"},
+        ) from exc
+
+    contacts = contact_result["contacts"]
+    temperature_counts = {
+        temperature: sum(
+            1
+            for contact in contacts
+            if contact["lead_temperature"] == temperature
+        )
+        for temperature in ("HOT", "WARM", "COLD", "UNCLASSIFIED")
+    }
+    return {
+        "total_admission_enquiries": contact_result["admission_count"],
+        "hot_leads": temperature_counts["HOT"],
+        "warm_leads": temperature_counts["WARM"],
+        "cold_leads": temperature_counts["COLD"],
+        "unclassified_leads": temperature_counts["UNCLASSIFIED"],
+        "pending_followups": followup_counts["pending"],
+        "completed_followups": followup_counts["completed"],
+        "failed_followups": followup_counts["failed"],
+        "cancelled_followups": followup_counts["cancelled"],
+        "processing_followups": followup_counts["processing"],
+        "retrieved_contact_count": contact_result["retrieved_count"],
+        "data_coverage": (
+            "Contact analytics currently cover the first 100 retrieved "
+            "Kipps.AI contacts because pagination is not yet verified."
+        ),
+    }
+
+
 @app.post(
     "/follow-ups/generate/",
     summary="Generate persistent follow-up tasks",
@@ -587,6 +675,42 @@ def list_failed_followups():
         return {"followups": follow_up_service.list_failed()}
     except (sqlite3.Error, OSError) as exc:
         logger.error("Follow-up failure list failed; error_type=%s", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail={"status": "follow_up_database_unavailable"},
+        ) from exc
+
+
+@app.get(
+    "/follow-ups/completed/",
+    summary="List completed internal follow-up tasks",
+)
+def list_completed_followups():
+    try:
+        return {"followups": follow_up_service.list_completed()}
+    except (sqlite3.Error, OSError) as exc:
+        logger.error(
+            "Follow-up completed list failed; error_type=%s",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail={"status": "follow_up_database_unavailable"},
+        ) from exc
+
+
+@app.get(
+    "/follow-ups/cancelled/",
+    summary="List cancelled internal follow-up tasks",
+)
+def list_cancelled_followups():
+    try:
+        return {"followups": follow_up_service.list_cancelled()}
+    except (sqlite3.Error, OSError) as exc:
+        logger.error(
+            "Follow-up cancelled list failed; error_type=%s",
+            type(exc).__name__,
+        )
         raise HTTPException(
             status_code=503,
             detail={"status": "follow_up_database_unavailable"},

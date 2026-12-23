@@ -47,7 +47,6 @@ The application provides:
 
 **Not Implemented**
 
-- Public UI or frontend.
 - Automatic WhatsApp follow-up from the background worker.
 - Actual inbound/outbound call placement.
 - Lead persistence in SQLite; lead records are persisted in Kipps.AI.
@@ -102,6 +101,9 @@ The qualifier raises insufficient-information evidence instead of classifying le
 - python-dotenv
 - Uvicorn
 - Python `unittest` test framework
+- Streamlit
+- Plotly
+- Pandas
 - Kipps.AI Contacts and WhatsApp APIs
 
 ## Database Design
@@ -156,9 +158,13 @@ When the server is running, interactive API documentation is available at:
 | POST | `/leads/` | Create a lead in Kipps.AI |
 | PATCH | `/leads/admission-data/` | Update admission custom fields and tags |
 | POST | `/leads/qualify/` | Rule-based qualify, sync, and schedule follow-ups |
+| GET | `/analytics/contacts` | List dashboard-safe, masked admission contacts |
+| GET | `/analytics/summary` | Get read-only dashboard and follow-up summary |
 | POST | `/follow-ups/generate/` | Generate persistent follow-up tasks |
 | GET | `/follow-ups/pending/` | List pending tasks, optionally by phone |
 | GET | `/follow-ups/failed/` | List failed tasks and retry details |
+| GET | `/follow-ups/completed/` | List completed internal task records |
+| GET | `/follow-ups/cancelled/` | List cancelled internal task records |
 | POST | `/follow-ups/{followup_id}/complete/` | Mark a pending task completed |
 | POST | `/follow-ups/cancel/` | Cancel pending tasks for a contact |
 | POST | `/follow-ups/opt-out/` | Opt a contact in or out |
@@ -178,6 +184,10 @@ Admission-Lead-Nurturer/
 |   |-- main.py
 |   |-- whatsapp_integration.py
 |   |-- test_*.py
+|-- frontend/
+|   |-- app.py
+|   |-- requirements.txt
+|   `-- .env.example
 |-- .gitignore
 |-- README.md
 `-- requirements.txt
@@ -236,6 +246,56 @@ Open `http://127.0.0.1:8000/docs`.
 
 The follow-up worker starts and stops with the FastAPI application lifespan. It does not contact or message leads externally.
 
+## Run the Streamlit Frontend
+
+Install the frontend dependencies in a separate terminal:
+
+```powershell
+python -m venv .frontend-venv
+.frontend-venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r frontend/requirements.txt
+```
+
+Set the optional frontend backend URL:
+
+```powershell
+$env:BACKEND_URL="http://127.0.0.1:8000"
+```
+
+The frontend also reads `BACKEND_URL` from `frontend/.env` or the project-root `.env`. It defaults to `http://127.0.0.1:8000`.
+
+Start the backend in one terminal:
+
+```powershell
+uvicorn backend.main:app --reload
+```
+
+Start the frontend in a second terminal:
+
+```powershell
+.frontend-venv\Scripts\Activate.ps1
+streamlit run frontend/app.py
+```
+
+Open the Streamlit URL printed by Streamlit, normally `http://localhost:8501`.
+
+The frontend submits to `POST /leads/` only. It does not create direct Kipps.AI requests, duplicate lead records, or claim voice-campaign execution.
+
+The Streamlit sidebar provides:
+
+- Dashboard
+- Admission Enquiry Form
+- Admission Enquiries
+- Lead Qualification
+- Follow-up Management
+- About Project
+
+The dashboard displays pending and failed follow-ups from existing FastAPI endpoints.
+Admission enquiry totals, lead-temperature totals, course/city distributions,
+and completed follow-ups remain marked unavailable because no read-only endpoint
+provides that data. It does not fabricate records or values.
+
 ## Testing
 
 Run all existing automated tests from the project root:
@@ -281,5 +341,5 @@ The existing Kipps.AI campaign is not changed or reconfigured by this repository
 - Expand qualification evidence and add operator review workflows.
 - Add metrics, tracing, and structured audit logs.
 - Add CI workflows and coverage reporting.
-- Add a frontend and lead-management dashboard.
+- Expand the frontend with additional read-only lead and completed-follow-up data once backend endpoints exist.
 - Add versioned migration tooling and deployment configuration.

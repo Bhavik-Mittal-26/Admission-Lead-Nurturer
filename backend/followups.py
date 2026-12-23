@@ -385,6 +385,50 @@ class FollowUpService:
             ).fetchall()
             return [self._row_to_dict(row) for row in rows]
 
+    def list_completed(self) -> list[dict[str, object]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM followups
+                WHERE status = 'completed'
+                ORDER BY completed_at DESC, scheduled_at DESC, id
+                """
+            ).fetchall()
+            return [self._row_to_dict(row) for row in rows]
+
+    def list_cancelled(self) -> list[dict[str, object]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM followups
+                WHERE status = 'cancelled'
+                ORDER BY cancelled_at DESC, scheduled_at DESC, id
+                """
+            ).fetchall()
+            return [self._row_to_dict(row) for row in rows]
+
+    def get_status_counts(self) -> dict[str, int]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT status, COUNT(*) AS count
+                FROM followups
+                GROUP BY status
+                """
+            ).fetchall()
+        counts = {
+            "pending": 0,
+            "processing": 0,
+            "completed": 0,
+            "cancelled": 0,
+            "failed": 0,
+        }
+        for row in rows:
+            status = str(row["status"])
+            if status in counts:
+                counts[status] = int(row["count"])
+        return counts
+
     def claim_due(
         self,
         *,
